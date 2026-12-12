@@ -1,0 +1,29 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  openvox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      KITCHEN_PATH: ${{ github.workspace }}/core
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: test-kitchen/test-kitchen
+          ref: 79755792ea7881ba7a6376039b588d3814b86282
+          path: core
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0'
+          bundler-cache: true
+      - run: bundle exec rspec
+      - run: test/converge

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run from the repository root with the candidate Core bundle.
+project=$(mktemp -d)
+project=$(cd "$project" && pwd -P)
+guest=""
+cleanup() {
+  local status=$?
+  set +e
+  cd /
+  rm -rf "$project"
+  if [[ -n $guest ]]; then
+    if [[ $status != 0 ]]; then docker logs "$guest" >&2; fi
+    docker rm -f "$guest" >/dev/null
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+
+gem build kitchen-openvox.gemspec --output "$project/plugin.gem"
+# Core 5's candidate still reports 4.3.0. Supply it through Bundler and
+# load the installed gem's files without changing production metadata.
+gem install --local --no-document --ignore-dependencies --install-dir "$project/gems" "$project/plugin.gem"
+libs=("$project"/gems/gems/kitchen-openvox-*/lib)
+export RUBYLIB="${libs[0]}"
+export BUNDLE_GEMFILE="$PWD/Gemfile"
+bundle exec ruby -rkitchen -e '
+  plugin = Kitchen::Provisioner.for_plugin("openvox_apply", {})
+  file, = plugin.method(:run_command).source_location
+  abort file unless file.start_with?(ARGV.fetch(0) + "/")
+  puts "Installed #{plugin.class} with Core #{Kitchen::VERSION}"
+' "$RUBYLIB"
+
+cp examples/{kitchen.yml,site.pp} "$project/"
+ssh-keygen -q -t ed25519 -N "" -f "$project/id_ed25519"
+image=$(docker build -q test/fixtures)
+guest=$(docker run --rm -d -p 127.0.0.1::22 "$image")
+docker cp "$project/id_ed25519.pub" "$guest:/home/kitchen/.ssh/authorized_keys"
+docker exec "$guest" chown -R kitchen:kitchen /home/kitchen/.ssh
+version=$(docker exec "$guest" /opt/puppetlabs/bin/puppet --version)
+echo "OpenVox $version"
+[[ $version == 9.* ]] || { echo "Expected OpenVox 9" >&2; exit 1; }
+export OPENVOX_SSH_PORT
+OPENVOX_SSH_PORT=$(docker port "$guest" 22/tcp | cut -d: -f2)
+
+cd "$project"
+export KITCHEN_YAML="$PWD/kitchen.yml" KITCHEN_GLOBAL_YAML="$PWD/global.yml" KITCHEN_LOCAL_YAML="$PWD/local.yml"
+bundle exec kitchen converge
+docker exec "$guest" cat /tmp/kitchen-openvox/site.pp | cmp site.pp -
+[[ $(docker exec "$guest" stat -c '%a' /tmp/kitchen-openvox/site.pp) == 600 ]]
+printf 'Managed by OpenVox\n' | docker exec -i "$guest" cmp /etc/kitchen-openvox -
+before=$(docker exec "$guest" stat -c '%i %y %a' /etc/kitchen-openvox)
+bundle exec kitchen converge
+after=$(docker exec "$guest" stat -c '%i %y %a' /etc/kitchen-openvox)
+[[ "$before" == "$after" && "$after" == *" 644" ]]
+echo "Second converge preserved the managed file ($after)."
+
+echo "file { '/missing-parent/kitchen-openvox': ensure => file }" > site.pp
+if bundle exec kitchen converge > failure.log 2>&1; then
+  echo "Kitchen accepted a failed resource" >&2
+  exit 1
+fi
+grep -Fm1 'SSH exited (4)' .kitchen/logs/default-debian-12.log || { cat failure.log; exit 1; }
+
+reject_staging() {
+  if bundle exec kitchen converge > unsafe.log 2>&1; then
+    echo "Kitchen accepted $1" >&2
+    exit 1
+  fi
+  grep -F 'Unsafe staging path' unsafe.log || { cat unsafe.log; exit 1; }
+  echo "Rejected $1"
+}
+
+staged=/tmp/kitchen-openvox/site.pp
+cp site.pp previous.pp
+echo "notify { 'replacement': }" > site.pp
+docker exec -u kitchen "$guest" ln "$staged" /tmp/other-file
+reject_staging "a hard link"
+docker exec "$guest" cat /tmp/other-file | cmp previous.pp -
+docker exec -u kitchen "$guest" unlink /tmp/other-file
+docker exec -u kitchen "$guest" chmod 0644 "$staged"
+reject_staging "mode 0644"
+docker exec "$guest" cat "$staged" | cmp previous.pp -
+docker exec "$guest" ln -sf /etc/kitchen-openvox "$staged"
+reject_staging "a symlink"
+printf 'Managed by OpenVox\n' | docker exec -i "$guest" cmp /etc/kitchen-openvox -

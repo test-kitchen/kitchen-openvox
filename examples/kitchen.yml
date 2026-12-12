@@ -1,0 +1,20 @@
+---
+driver:
+  name: proxy
+  host: 127.0.0.1
+  port: <%= Integer(ENV.fetch("OPENVOX_SSH_PORT")) %>
+  username: kitchen
+
+transport:
+  name: ssh
+  ssh_key: ./id_ed25519
+
+provisioner:
+  name: openvox_apply
+  manifest: site.pp
+
+platforms:
+  - name: debian-12
+
+suites:
+  - name: default
