@@ -43,7 +43,10 @@ Set `sudo: false` for a root connection. The transport user needs write
 access to a dedicated `root_path` (default `/tmp/kitchen-openvox`). Kitchen
 creates this directory with mode 0700. Use an absolute path under a trusted
 parent with simple directory names, without spaces or shell metacharacters.
-Each converge replaces `site.pp` there and leaves it on the guest.
+Use a separate directory for each concurrent instance. Each converge creates
+a fresh `site.pp` and leaves it on the guest. Before replacing an existing
+file and again before apply, Kitchen requires a regular file owned by the
+transport user with mode 0600 and exactly one link. It refuses symlinks.
 
 Run `bundle exec kitchen converge` with the plugin in the host bundle.
 [OpenVox detailed exit codes](https://docs.openvoxproject.org/openvox/latest/services_apply_standalone.html)
@@ -54,7 +57,8 @@ Run `bundle exec kitchen converge` with the plugin in the host bundle.
 CI pins [Core PR #2222](https://github.com/test-kitchen/test-kitchen/pull/2222)
 at `79755792ea7881ba7a6376039b588d3814b86282`. Use an absolute path to a
 checkout of that commit. From this repository with Ruby 4.0, Bundler,
-Docker, Bash and OpenSSH available, run
+Docker, Bash and OpenSSH available, run the following commands. On macOS,
+the two local staging specs also need GNU `gstat` from coreutils.
 
 ```sh
 export KITCHEN_PATH=/absolute/path/to/test-kitchen
@@ -72,8 +76,9 @@ installation.
 The fixture uses the [example Kitchen project](examples/kitchen.yml) and
 [manifest](examples/site.pp) with a disposable container, a loopback SSH
 port and a temporary key. It checks the uploaded bytes, the managed file
-after two converges, failure propagation and rejection of a staging symlink.
-It removes the container and temporary project on exit.
+after two converges, failure propagation and rejection of hard links,
+symlinks and insecure file permissions. It removes the temporary project
+and attempts to remove the container on exit.
 
 ## Licence
 

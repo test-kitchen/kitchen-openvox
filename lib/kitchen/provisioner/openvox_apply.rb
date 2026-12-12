@@ -3,6 +3,7 @@
 require "kitchen"
 require "tmpdir"
 require_relative "../openvox/agent"
+require_relative "../openvox/staging"
 require_relative "../openvox/version"
 
 module Kitchen
@@ -42,24 +43,19 @@ module Kitchen
       end
 
       def init_command
-        root = config[:root_path]
-        # Upload as the transport user. Refuse to stage privileged code in a
-        # directory another user controls or through an existing symlink.
-        code = <<~SH
-          mkdir -p -m 700 #{root} || exit 1
-          if test -L #{root} || test "$(stat -c %u:%a #{root})" != "$(id -u):700" || test -L #{remote_manifest}; then
-            echo "Unsafe staging path. Use a private directory owned by the transport user (mode 0700)." >&2
-            exit 1
-          fi
-        SH
-        prefix_command(wrap_shell_code(code))
+        prefix_command(wrap_shell_code(staging.prepare))
       end
 
       def run_command
-        prefix_command(wrap_shell_code(sudo(Openvox::Agent.apply(remote_manifest))))
+        apply = sudo(Openvox::Agent.apply(remote_manifest))
+        prefix_command(wrap_shell_code(staging.verify + apply))
       end
 
       private
+
+      def staging
+        Openvox::Staging.new(config[:root_path], remote_manifest)
+      end
 
       def remote_manifest
         remote_path_join(config[:root_path], "site.pp")

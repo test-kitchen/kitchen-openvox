@@ -38,6 +38,7 @@ RSpec.describe "openvox_apply" do
     plugin = provisioner(manifest: source, root_path: "/tmp/custom", command_prefix: "env")
     state = { hostname: "guest" }
     expect(transport).to receive(:connection).with(state).and_yield(connection)
+    allow(connection).to receive(:execute)
     expect(connection).to receive(:execute).with(include("openvox-agent")).ordered
     expect(connection).to receive(:execute).with(include("mkdir", "/tmp/custom")).ordered
     expect(connection).to receive(:upload).ordered do |files, remote|
@@ -46,7 +47,6 @@ RSpec.describe "openvox_apply" do
       expect(File.stat(files.first).mode & 0o777).to eq(0o600)
       expect(File.read(files.first)).to eq("notify { 'custom': }")
     end
-    expect(connection).to receive(:execute).with(nil).ordered
     expect(connection).to receive(:execute_with_retry).ordered do |command, *_|
       expect(command).to start_with("env sh")
       expect(command).to include("sudo -E /opt/puppetlabs/bin/puppet apply --detailed-exitcodes /tmp/custom/site.pp")
@@ -95,9 +95,47 @@ RSpec.describe "openvox_apply" do
     expect(error).to include("openvox-agent")
   end
 
+  describe "staging on a Unix filesystem" do
+    let(:root) { File.join(@project, "stage") }
+    let(:path) { File.join(root, "site.pp") }
+    let(:plugin) { provisioner(root_path: root, sudo: false) }
+
+    def run_shell(command)
+      # Debian uses GNU stat, available as gstat on macOS with coreutils.
+      if RUBY_PLATFORM.include?("darwin")
+        skip "requires GNU stat" unless system("gstat --version > /dev/null 2>&1")
+        command = command.gsub("stat -c", "gstat -c")
+      end
+      Open3.capture3("sh", "-c", command)
+    end
+
+    it "reserves a fresh private file even when the previous upload is safe" do
+      Dir.mkdir(root, 0o700)
+      File.write(path, "old", perm: 0o600)
+      File.open(path) do |previous|
+        _, error, status = run_shell(plugin.init_command)
+        expect(status).to be_success, error
+        expect(previous.read).to eq("old")
+        expect(File).to be_empty(path)
+        expect(File.stat(path).mode & 0o777).to eq(0o600)
+      end
+    end
+
+    it "checks the file again after upload before starting apply" do
+      _, error, status = run_shell(plugin.init_command)
+      expect(status).to be_success, error
+      File.link(path, File.join(root, "alias"))
+      command = plugin.run_command.sub("/opt/puppetlabs/bin/puppet", "echo applied")
+      output, error, status = run_shell(command)
+      expect(status).not_to be_success
+      expect(output).not_to include("applied")
+      expect(error).to include("Unsafe staging path")
+    end
+  end
+
   it "accepts only unchanged and changed results, preserving other exit codes" do
-    command = provisioner(sudo: false).run_command
-    expect(command).not_to include("sudo")
+    expect(provisioner(sudo: false).run_command).not_to include("sudo")
+    command = Kitchen::Openvox::Agent.apply("/tmp/example.pp")
     [0, 2, 1, 4, 6, 127].each do |code|
       script = command.sub("/opt/puppetlabs/bin/puppet", "sh -c \"exit #{code}\"")
       _, error, status = Open3.capture3("sh", "-c", script)

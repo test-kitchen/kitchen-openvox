@@ -7,11 +7,14 @@ project=$(cd "$project" && pwd -P)
 guest=""
 cleanup() {
   local status=$?
+  set +e
+  cd /
+  rm -rf "$project"
   if [[ -n $guest ]]; then
     if [[ $status != 0 ]]; then docker logs "$guest" >&2; fi
     docker rm -f "$guest" >/dev/null
   fi
-  rm -rf "$project"
+  exit "$status"
 }
 trap cleanup EXIT
 
@@ -35,7 +38,9 @@ image=$(docker build -q test/fixtures)
 guest=$(docker run --rm -d -p 127.0.0.1::22 "$image")
 docker cp "$project/id_ed25519.pub" "$guest:/home/kitchen/.ssh/authorized_keys"
 docker exec "$guest" chown -R kitchen:kitchen /home/kitchen/.ssh
-docker exec "$guest" /opt/puppetlabs/bin/puppet --version
+version=$(docker exec "$guest" /opt/puppetlabs/bin/puppet --version)
+echo "OpenVox $version"
+[[ $version == 9.* ]] || { echo "Expected OpenVox 9" >&2; exit 1; }
 export OPENVOX_SSH_PORT
 OPENVOX_SSH_PORT=$(docker port "$guest" 22/tcp | cut -d: -f2)
 
@@ -58,10 +63,25 @@ if bundle exec kitchen converge > failure.log 2>&1; then
 fi
 grep -Fm1 'SSH exited (4)' .kitchen/logs/default-debian-12.log || { cat failure.log; exit 1; }
 
-docker exec "$guest" ln -sf /etc/kitchen-openvox /tmp/kitchen-openvox/site.pp
-if bundle exec kitchen converge > unsafe.log 2>&1; then
-  echo "Kitchen accepted a staging symlink" >&2
-  exit 1
-fi
-grep -F 'Unsafe staging path' unsafe.log || { cat unsafe.log; exit 1; }
+reject_staging() {
+  if bundle exec kitchen converge > unsafe.log 2>&1; then
+    echo "Kitchen accepted $1" >&2
+    exit 1
+  fi
+  grep -F 'Unsafe staging path' unsafe.log || { cat unsafe.log; exit 1; }
+  echo "Rejected $1"
+}
+
+staged=/tmp/kitchen-openvox/site.pp
+cp site.pp previous.pp
+echo "notify { 'replacement': }" > site.pp
+docker exec -u kitchen "$guest" ln "$staged" /tmp/other-file
+reject_staging "a hard link"
+docker exec "$guest" cat /tmp/other-file | cmp previous.pp -
+docker exec -u kitchen "$guest" unlink /tmp/other-file
+docker exec -u kitchen "$guest" chmod 0644 "$staged"
+reject_staging "mode 0644"
+docker exec "$guest" cat "$staged" | cmp previous.pp -
+docker exec "$guest" ln -sf /etc/kitchen-openvox "$staged"
+reject_staging "a symlink"
 printf 'Managed by OpenVox\n' | docker exec -i "$guest" cmp /etc/kitchen-openvox -
