@@ -1,0 +1,6 @@
+/.bundle/
+/.kitchen/
+/Gemfile.lock
+/*.gem
+/pkg/
+/vendor/bundle/
